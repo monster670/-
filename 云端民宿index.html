@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>民宿管家 (云同步版)</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    
+    <style>
+        body { background-color: #f4f6f8; font-family: -apple-system, Helvetica, sans-serif; padding-bottom: 80px; }
+        
+        /* 手机端优化适配 */
+        .mobile-header { background: #fff; padding: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); position: sticky; top: 0; z-index: 100; }
+        .sync-status { font-size: 12px; margin-left: 10px; padding: 2px 6px; border-radius: 4px; }
+        .status-ok { background: #d1e7dd; color: #0f5132; }
+        .status-loading { background: #fff3cd; color: #856404; }
+
+        /* 房态卡片 - 手机端改为卡片流，电脑端保持网格，这里采用自适应列表 */
+        .room-card { background: #fff; border-radius: 10px; margin: 10px 15px; padding: 15px; box-shadow: 0 2px 5px rgba(0,0,0,0.03); position: relative; }
+        .room-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+        .room-name { font-weight: bold; font-size: 16px; color: #333; }
+        .room-badge { font-size: 12px; padding: 3px 8px; background: #f0f2f5; color: #666; border-radius: 4px; }
+        
+        /* 状态条容器 */
+        .status-bar-container { height: 40px; background: #f8f9fa; border-radius: 6px; position: relative; overflow: hidden; display: flex; }
+        .day-segment { flex: 1; border-right: 1px solid #fff; height: 100%; }
+        .day-segment.weekend { background: #fff0f0; }
+        
+        /* 订单块 */
+        .booking-pill {
+            position: absolute; top: 4px; bottom: 4px;
+            background: #3498db; color: white; font-size: 10px;
+            border-radius: 4px; display: flex; align-items: center; justify-content: center;
+            white-space: nowrap; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+            z-index: 10;
+        }
+        .bg-ctrip { background: linear-gradient(135deg, #4b79cf, #2980b9); }
+        .bg-meituan { background: linear-gradient(135deg, #f1c40f, #f39c12); color: #333; }
+        .bg-wx { background: linear-gradient(135deg, #2ecc71, #27ae60); }
+
+        /* 底部导航栏 (手机App风格) */
+        .bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; background: white; height: 60px; display: flex; align-items: center; justify-content: space-around; box-shadow: 0 -2px 10px rgba(0,0,0,0.05); z-index: 999; }
+        .nav-item { text-align: center; font-size: 10px; color: #888; flex: 1; }
+        .nav-btn-main { width: 45px; height: 45px; background: #3498db; border-radius: 50%; color: white; display: flex; align-items: center; justify-content: center; font-size: 24px; margin-top: -20px; box-shadow: 0 4px 10px rgba(52, 152, 219, 0.4); border: 4px solid #fff; }
+    </style>
+</head>
+<body>
+
+<div id="app">
+
+    <div v-if="!dbKey" class="modal d-block" style="background: #f4f6f8;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content shadow-lg border-0">
+                <div class="modal-body text-center p-5">
+                    <h3 class="fw-bold mb-4">☁️ 民宿管家云同步</h3>
+                    <p class="text-muted mb-4">为实现多设备同步，您需要一个专属的云端空间。</p>
+                    
+                    <button class="btn btn-primary w-100 mb-3 py-2 fw-bold" @click="createCloudKey">
+                        我是新用户 (生成新码)
+                    </button>
+                    <button class="btn btn-outline-secondary w-100 py-2" @click="showInputKey = true">
+                        我有同步码 (绑定设备)
+                    </button>
+
+                    <div v-if="showInputKey" class="mt-4">
+                        <input v-model="inputKey" class="form-control text-center mb-2" placeholder="粘贴您的同步码">
+                        <button class="btn btn-success w-100" @click="bindKey">确认绑定</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div v-else>
+        <div class="mobile-header d-flex justify-content-between align-items-center">
+            <div>
+                <span class="fw-bold fs-5">🏠 房态看板</span>
+                <span class="sync-status" :class="syncStatusClass">{{ syncText }}</span>
+            </div>
+            <div class="dropdown">
+                <button class="btn btn-sm btn-light border" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                    📅 {{ dateRangeText }}
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                    <li><a class="dropdown-item" @click="shiftDate(-7)">上一周</a></li>
+                    <li><a class="dropdown-item" @click="jumpToday">回到今天</a></li>
+                    <li><a class="dropdown-item" @click="shiftDate(7)">下一周</a></li>
+                </ul>
+            </div>
+        </div>
+        
+        <div class="alert alert-info mx-3 mt-3 py-2 small d-flex justify-content-between align-items-center">
+            <span>🔑 您的同步码: <strong>{{ dbKey }}</strong></span>
+            <button class="btn btn-xs btn-outline-info" @click="copyKey">复制</button>
+        </div>
+
+        <div class="pb-5">
+            <div v-for="room in rooms" :key="room.id" class="room-card" @click="openAdd(room.id)">
+                <div class="room-header">
+                    <span class="room-name">{{ room.name }}</span>
+                    <span class="room-badge">{{ room.type }} ¥{{ room.price }}</span>
+                </div>
+                
+                <div class="status-bar-container">
+                    <div v-for="(d, i) in dates" :key="i" class="day-segment" :class="{weekend: d.isWeekend}">
+                        <div v-if="d.isToday" style="height:3px; background:red; width:100%;"></div>
+                        <div style="font-size:8px; text-align:center; color:#aaa; margin-top:2px;">{{d.day}}</div>
+                    </div>
+
+                    <div v-for="b in getRoomBookings(room.id)" 
+                         class="booking-pill" 
+                         :class="getSourceClass(b.source)"
+                         :style="getStyles(b)"
+                         @click.stop="openEdit(b)">
+                         {{ b.guest.substr(0,3) }}
+                    </div>
+                </div>
+            </div>
+
+            <div style="height: 80px;"></div>
+        </div>
+
+        <div class="bottom-nav">
+            <div class="nav-item" @click="forceSync">
+                <div style="font-size:18px;">🔄</div>
+                刷新
+            </div>
+            <div class="nav-btn-main" @click="openAdd(null)">
+                +
+            </div>
+            <div class="nav-item" @click="showSettings=true">
+                <div style="font-size:18px;">⚙️</div>
+                设置
+            </div>
+        </div>
+    </div>
+
+    <div v-if="showModal" class="modal d-block" style="background: rgba(0,0,0,0.6); z-index: 1050;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">{{ isEdit ? '编辑订单' : '新订单' }}</h5>
+                    <button class="btn-close" @click="showModal = false"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="d-flex gap-2 mb-3">
+                        <div v-for="s in sources" 
+                             class="flex-fill text-center p-2 border rounded"
+                             :class="form.source === s.key ? 'bg-dark text-white' : 'bg-light'"
+                             @click="form.source = s.key">
+                            {{ s.icon }} {{ s.name }}
+                        </div>
+                    </div>
+
+                    <div class="mb-2">
+                        <label class="small text-muted">客人</label>
+                        <input v-model="form.guest" class="form-control" placeholder="姓名">
+                    </div>
+                    <div class="mb-2">
+                        <label class="small text-muted">房间</label>
+                        <select v-model="form.roomId" class="form-select">
+                            <option v-for="r in rooms" :value="r.id">{{ r.name }}</option>
+                        </select>
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <div class="col">
+                            <label class="small text-muted">入住</label>
+                            <input v-model="form.checkIn" type="date" class="form-control">
+                        </div>
+                        <div class="col">
+                            <label class="small text-muted">退房</label>
+                            <input v-model="form.checkOut" type="date" class="form-control">
+                        </div>
+                    </div>
+                    <div class="mb-2">
+                        <label class="small text-muted">备注</label>
+                        <textarea v-model="form.note" class="form-control" rows="2"></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <button v-if="isEdit" class="btn btn-danger btn-sm" @click="deleteBooking">删除</button>
+                    <div v-else></div>
+                    <button class="btn btn-primary w-50" @click="saveBooking" :disabled="loading">
+                        {{ loading ? '保存中...' : '保存' }}
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div v-if="showSettings" class="modal d-block" style="background: rgba(0,0,0,0.5); z-index: 1060;">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">设置</h5>
+                    <button class="btn-close" @click="showSettings = false"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted">在此添加或删除房间。修改后请点击保存。</p>
+                    <div v-for="(r, idx) in rooms" class="d-flex gap-2 mb-2">
+                        <input v-model="r.name" class="form-control form-control-sm">
+                        <input v-model="r.price" type="number" class="form-control form-control-sm" style="width:80px;">
+                        <button class="btn btn-sm btn-danger" @click="rooms.splice(idx, 1)">×</button>
+                    </div>
+                    <button class="btn btn-sm btn-outline-primary w-100 mb-3" @click="addRoom">+ 添加房间</button>
+                    
+                    <hr>
+                    <p class="small text-danger">危险操作</p>
+                    <button class="btn btn-sm btn-outline-secondary" @click="logout">退出并清除同步码</button>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-primary w-100" @click="saveSettings">保存设置</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+<script>
+const { createApp, reactive, toRefs, computed, onMounted } = Vue;
+
+// 云端 API 配置 (使用 kvdb.io 免费服务)
+// 原理：每个用户生成一个随机 Bucket ID，所有设备向这个 ID 读写数据
+const API_BASE = 'https://kvdb.io/';
+
+createApp({
+    setup() {
+        const state = reactive({
+            dbKey: localStorage.getItem('minsu_cloud_key') || '', // 云端ID
+            inputKey: '',
+            showInputKey: false,
+            
+            rooms: [],
+            bookings: [],
+            
+            loading: false,
+            syncText: '未连接',
+            
+            startDate: new Date(),
+            
+            showModal: false,
+            showSettings: false,
+            isEdit: false,
+            form: {},
+            
+            sources: [
+                { key: 'wx', name: '微信', icon: '🟢' },
+                { key: 'ctrip', name: '携程', icon: '🐬' },
+                { key: 'meituan', name: '美团', icon: '🦘' }
+            ]
+        });
+
+        // --- 1. 云端同步核心逻辑 ---
+        
+        // 生成新 Key
+        const createCloudKey = () => {
+            // 生成随机 8 位字符串
+            const randomKey = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 6);
+            bindKey(randomKey);
+            // 初始化默认数据
+            state.rooms = [
+                { id: 1, name: '101 海景房', type: '大床', price: 400 },
+                { id: 2, name: '102 园景房', type: '标间', price: 300 }
+            ];
+            saveToCloud(); // 立即保存初始数据
+        };
+
+        // 绑定 Key
+        const bindKey = (key) => {
+            const finalKey = key || state.inputKey;
+            if (!finalKey) return alert('请输入同步码');
+            state.dbKey = finalKey;
+            localStorage.setItem('minsu_cloud_key', finalKey);
+            state.showInputKey = false;
+            loadFromCloud(); // 绑定后立即拉取数据
+        };
+
+        // 从云端读取
+        const loadFromCloud = async () => {
+            if (!state.dbKey) return;
+            state.loading = true;
+            state.syncText = '同步中...';
+            try {
+                // 这里的 'data' 是我们在 kvdb 中的 key
+                const res = await axios.get(`${API_BASE}${state.dbKey}/data`);
+                if (res.data) {
+                    state.rooms = res.data.rooms || [];
+                    state.bookings = res.data.bookings || [];
+                }
+                state.syncText = '已同步';
+                state.loading = false;
+            } catch (e) {
+                // 404 表示是新库，无数据
+                if(e.response && e.response.status === 404) {
+                    state.syncText = '新空间';
+                } else {
+                    state.syncText = '同步失败';
+                }
+                state.loading = false;
+            }
+        };
+
+        // 保存到云端
+        const saveToCloud = async () => {
+            if (!state.dbKey) return;
+            state.loading = true;
+            state.syncText = '上传中...';
+            const payload = {
+                rooms: state.rooms,
+                bookings: state.bookings,
+                updatedAt: Date.now()
+            };
+            try {
+                await axios.post(`${API_BASE}${state.dbKey}/data`, JSON.stringify(payload));
+                state.syncText = '已保存';
+                state.loading = false;
+            } catch (e) {
+                state.syncText = '保存失败';
+                state.loading = false;
+                alert('网络错误，数据未保存到云端！');
+            }
+        };
+
+        const forceSync = () => loadFromCloud();
+
+        // --- 2. 业务逻辑 ---
+
+        onMounted(() => {
+            if (state.dbKey) loadFromCloud();
+        });
+
+        // 日期计算 (显示未来7天)
+        const dates = computed(() => {
+            let arr = [];
+            for(let i=0; i<7; i++) {
+                const d = new Date(state.startDate);
+                d.setDate(d.getDate() + i);
+                const str = d.toISOString().split('T')[0];
+                const todayStr = new Date().toISOString().split('T')[0];
+                arr.push({
+                    str: str,
+                    day: (d.getMonth()+1)+'-'+d.getDate(),
+                    isWeekend: d.getDay()===0 || d.getDay()===6,
+                    isToday: str === todayStr
+                });
+            }
+            return arr;
+        });
+
+        const dateRangeText = computed(() => {
+            return dates.value[0].day + ' ~ ' + dates.value[6].day;
+        });
+
+        const shiftDate = (days) => {
+            const d = new Date(state.startDate);
+            d.setDate(d.getDate() + days);
+            state.startDate = d;
+        };
+        const jumpToday = () => state.startDate = new Date();
+
+        // 订单位置计算
+        const getRoomBookings = (rid) => state.bookings.filter(b => b.roomId === rid);
+        
+        const getStyles = (b) => {
+            // 简单计算在7天视图内的位置
+            const viewStart = dates.value[0].str;
+            const viewEnd = dates.value[6].str;
+            
+            if (b.checkOut <= viewStart || b.checkIn > viewEnd) return { display: 'none' };
+
+            const sIndex = dates.value.findIndex(d => d.str === b.checkIn);
+            const eIndex = dates.value.findIndex(d => d.str === b.checkOut);
+
+            let left = 0;
+            let width = 0;
+            const unit = 100 / 7;
+
+            let visStart = sIndex;
+            if (sIndex === -1) visStart = 0;
+
+            const startD = new Date(b.checkIn < viewStart ? viewStart : b.checkIn);
+            const endD = new Date(b.checkOut > viewEnd ? dates.value[6].str : b.checkOut); 
+            // 这里简化计算
+            let days = (endD - startD) / (1000*60*60*24);
+            // 如果结束日期在视图外，补满
+            if (b.checkOut > viewEnd) days += 1;
+
+            left = visStart * unit;
+            width = days * unit;
+            
+            return { left: left + '%', width: width + '%' };
+        };
+
+        const getSourceClass = (s) => {
+            if(s === 'ctrip') return 'bg-ctrip';
+            if(s === 'meituan') return 'bg-meituan';
+            return 'bg-wx';
+        };
+
+        // --- 3. 操作 ---
+        const openAdd = (rid) => {
+            state.isEdit = false;
+            state.form = {
+                id: Date.now(),
+                roomId: rid || (state.rooms[0]?state.rooms[0].id:null),
+                guest: '',
+                checkIn: new Date().toISOString().split('T')[0],
+                checkOut: '',
+                source: 'wx'
+            };
+            // 默认住一天
+            const tmr = new Date(); tmr.setDate(tmr.getDate()+1);
+            state.form.checkOut = tmr.toISOString().split('T')[0];
+            state.showModal = true;
+        };
+
+        const openEdit = (b) => {
+            state.isEdit = true;
+            state.form = JSON.parse(JSON.stringify(b));
+            state.showModal = true;
+        };
+
+        const saveBooking = async () => {
+            if (state.form.checkIn >= state.form.checkOut) return alert('退房日期有误');
+            
+            // 简易冲突检测
+            // ... (此处省略复杂冲突算法，实际使用请谨慎核对)
+
+            if (state.isEdit) {
+                const idx = state.bookings.findIndex(b => b.id === state.form.id);
+                state.bookings[idx] = state.form;
+            } else {
+                state.bookings.push(state.form);
+            }
+            
+            await saveToCloud();
+            state.showModal = false;
+        };
+
+        const deleteBooking = async () => {
+            if(confirm('确定删除?')) {
+                state.bookings = state.bookings.filter(b => b.id !== state.form.id);
+                await saveToCloud();
+                state.showModal = false;
+            }
+        };
+
+        const addRoom = () => state.rooms.push({id: Date.now(), name:'新房间', type:'标间', price:200});
+        
+        const saveSettings = async () => {
+            await saveToCloud();
+            state.showSettings = false;
+        };
+
+        const copyKey = () => {
+            navigator.clipboard.writeText(state.dbKey);
+            alert('同步码已复制: ' + state.dbKey);
+        };
+
+        const logout = () => {
+            if(confirm('清除后需要重新输入同步码才能找回数据。确定退出？')) {
+                localStorage.removeItem('minsu_cloud_key');
+                location.reload();
+            }
+        };
+
+        return {
+            ...toRefs(state),
+            createCloudKey, bindKey, loadFromCloud, forceSync,
+            dates, dateRangeText, shiftDate, jumpToday,
+            getRoomBookings, getStyles, getSourceClass,
+            openAdd, openEdit, saveBooking, deleteBooking,
+            addRoom, saveSettings, copyKey, logout,
+            syncStatusClass: computed(() => state.syncText==='已保存'||state.syncText==='已同步'?'status-ok':'status-loading')
+        };
+    }
+}).mount('#app');
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
